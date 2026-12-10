@@ -63,12 +63,12 @@ def health():
     return {"status": "ok"}
 
 @app.post("/api/chat")
-def chat(request: QueryRequest):
+async def chat(request: QueryRequest):
     if not request.query.strip():
         raise HTTPException(status_code=400, detail="Query cannot be empty")
 
     try:
-        result, context, _ = ask_rag(request.query, model_name=request.model_name)
+        result, context, _ = await asyncio.to_thread(ask_rag, request.query, request.model_name)
         return {
             "code": 200,
             "data": {

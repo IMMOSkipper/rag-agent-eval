@@ -1,4 +1,5 @@
 import os
+import threading
 os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_chroma import Chroma
@@ -21,12 +22,15 @@ vectorstore = Chroma(
 
 # 加载 Rerank 模型（首次运行会自动从 HF 镜像站下载约 1.1GB 的权重）
 _reranker = None
+_reranker_lock = threading.Lock()
 
 def get_reranker():
     global _reranker
-    if _reranker is None:
-        print("正在加载 Rerank 模型（懒加载）...")
-        _reranker = CrossEncoder('BAAI/bge-reranker-base', max_length=512)
+    if _reranker is None: # 快路径，避免每次都加锁
+        with _reranker_lock:
+            if _reranker is None: # 慢路径，二次确认
+                print("正在加载 Rerank 模型（懒加载）...")
+                _reranker = CrossEncoder('BAAI/bge-reranker-base', max_length=512)
     return _reranker
 
 

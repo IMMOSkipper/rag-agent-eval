@@ -9,13 +9,18 @@ from app.celery_app import celery_app
 # DOC_PATH = "data/docs/langchain_overview.md"
 DB_DIR = "chroma_db" # 向量库保存的本地目录
 
+_embeddings = None
+
 def get_embeddings():
     """统一定义 Embedding 模型，方便复用"""
-    return HuggingFaceEmbeddings(
-        model_name="BAAI/bge-small-zh-v1.5",
-        model_kwargs={'device': 'cpu'},
-        encode_kwargs={'normalize_embeddings': True}
-    )
+    global _embeddings
+    if _embeddings is None:
+        _embeddings = HuggingFaceEmbeddings(
+            model_name="BAAI/bge-small-zh-v1.5",
+            model_kwargs={'device': 'cpu'},
+            encode_kwargs={'normalize_embeddings': True}
+        )
+    return _embeddings
 
 def load_and_chunk(file_path: str):
     """核心逻辑：加载并切块"""
