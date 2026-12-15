@@ -2,25 +2,16 @@ import os
 os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
 from langchain_community.document_loaders import TextLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_chroma import Chroma
+from celery.exceptions import SoftTimeLimitExceeded
 from app.celery_app import celery_app
+from app.models import get_embeddings
+import redis
+from app.config import settings
 
-# DOC_PATH = "data/docs/langchain_overview.md"
+r = redis.Redis.from_url(settings.redis_url, decode_responses=True)
+
 DB_DIR = "chroma_db" # 向量库保存的本地目录
-
-_embeddings = None
-
-def get_embeddings():
-    """统一定义 Embedding 模型，方便复用"""
-    global _embeddings
-    if _embeddings is None:
-        _embeddings = HuggingFaceEmbeddings(
-            model_name="BAAI/bge-small-zh-v1.5",
-            model_kwargs={'device': 'cpu'},
-            encode_kwargs={'normalize_embeddings': True}
-        )
-    return _embeddings
 
 def load_and_chunk(file_path: str):
     """核心逻辑：加载并切块"""
@@ -62,28 +53,34 @@ def load_and_chunk(file_path: str):
 # ===============================
 # Celery 异步任务入口（供 API 调用）
 # ===============================
-@celery_app.task
+@celery_app.task(soft_time_limit=300, time_limit=330)
 def async_ingest_document(file_path: str, file_hash: str = ""):
     """Celery 异步任务：读取、切块、向量化入库"""
-    if not os.path.exists(file_path):
-        return {"status": "error", "message": "文件不存在"}
+    try:
+        if not os.path.exists(file_path):
+            return {"status": "error", "message": "文件不存在"}
 
-    clean_chunks = load_and_chunk(file_path)
+        clean_chunks = load_and_chunk(file_path)
 
-    # 【修改】为每个块打上 file_hash 的元数据标签
-    for chunk in clean_chunks:
-        chunk.metadata["file_hash"] = file_hash
-        chunk.metadata["source"] = os.path.basename(file_path)
+        # 【修改】为每个块打上 file_hash 的元数据标签
+        for chunk in clean_chunks:
+            chunk.metadata["file_hash"] = file_hash
+            chunk.metadata["source"] = os.path.basename(file_path)
 
-    embeddings = get_embeddings()
-    Chroma.from_documents(
-        documents=clean_chunks,
-        embedding=embeddings,
-        persist_directory=DB_DIR,
-        collection_metadata={"hnsw:space": "cosine"},
-    )
+        embeddings = get_embeddings()
+        Chroma.from_documents(
+            documents=clean_chunks,
+            embedding=embeddings,
+            persist_directory=DB_DIR,
+            collection_metadata={"hnsw:space": "cosine"},
+        )
 
-    return {"status": "success", "chunk_count": len(clean_chunks)}
+        return {"status": "success", "chunk_count": len(clean_chunks)}
+    except SoftTimeLimitExceeded:
+        return {"status": "error", "message": "入库超时，请拆分文档后重试！"}
+    finally:
+        if file_hash:
+            r.delete(f"upload:{file_hash}")
 
 
 if __name__ == "__main__":

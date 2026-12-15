@@ -1,20 +1,16 @@
-import os
-from dotenv import load_dotenv
 from openai import OpenAI
 from app.retrieve import get_relevant_docs
-
-# 加载 .env 里的环境变量
-load_dotenv()
+from app.config import settings
 
 # 初始化大模型客户端
 client = OpenAI(
-    api_key=os.getenv("OPENAI_API_KEY"),
-    base_url=os.getenv("OPENAI_BASE_URL")
+    api_key=settings.openai_api_key,
+    base_url=settings.openai_base_url
 )
 
-DEFAULT_MODEL = os.getenv("DEFAULT_MODEL", "deepseek-v4.1-flash-1017")
+DEFAULT_MODEL = settings.default_model
 
-def ask_rag(query: str, model_name: str = DEFAULT_MODEL) -> str:
+def ask_rag(query: str, model_name: str = DEFAULT_MODEL) -> tuple[str, str, list]:
     print(f"\n🙋‍♂️ 用户：{query}")
 
     # 检索上下文
@@ -53,11 +49,11 @@ def ask_rag(query: str, model_name: str = DEFAULT_MODEL) -> str:
         return answer, context, docs
     except Exception as e:
         print(f"调用大模型失败：{e}")
-        return f"调用大模型失败：{str(e)}", "未检索到有效内容"
+        return f"调用大模型失败：{str(e)}", "未检索到有效内容", []
 
 if __name__ == "__main__":
     # 测试1：知识库里有答案的问题
     ask_rag("怎么自定义工具给Agent使用？")
 
     # 测试2：知识库里没有的库外问题
-    ask_rag("红烧肉怎么做好吃？")
+    ask_rag("世界上最大的岛是什么？")

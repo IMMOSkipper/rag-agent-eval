@@ -1,8 +1,6 @@
 import os
-import shutil
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from pydantic import BaseModel, Field
-from dotenv import load_dotenv
 from app.generate import ask_rag # 导入写好的问答函数
 from app.ingest import async_ingest_document
 from app.celery_app import celery_app
@@ -15,12 +13,10 @@ import uuid
 import aiofiles
 import hashlib
 import redis
-from app.retrieve import vectorstore
+from app.config import settings
 
-load_dotenv()
 app = FastAPI(title="RAG Eval Pipeline API")
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+r = redis.Redis.from_url(settings.redis_url, decode_responses=True)
 
 app.add_middleware(
     CORSMiddleware,
@@ -33,7 +29,7 @@ app.add_middleware(
 # 定义请求体格式
 class QueryRequest(BaseModel):
     query: str
-    model_name: str = os.getenv("DEFAULT_MODEL", "deepseek-v4.1-flash-1017") # 允许通过接口指定模型
+    model_name: str = settings.default_model # 允许通过接口指定模型
 
 class AgentRequest(BaseModel):
     query: str
@@ -45,7 +41,7 @@ class AgentRequest(BaseModel):
         description="用户会话唯一标识，不可为空"
     )
 
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_UPLOAD_BYTES = settings.max_upload_bytes
 ALLOWED_EXTENSIONS = {".md", ".txt"}
 def safe_doc_name(raw_name: str) -> str:
     name = os.path.basename((raw_name or "").replace("\\", "/")).strip()
@@ -69,20 +65,17 @@ async def chat(request: QueryRequest):
 
     try:
         result, context, _ = await asyncio.to_thread(ask_rag, request.query, request.model_name)
-        return {
-            "code": 200,
-            "data": {
-                "query": request.query,
-                "answer": result,
-                "context": context
-            }
-        }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    if (result or "").startswith("调用大模型失败"):
+        raise HTTPException(status_code=502, detail={"error": "upstream_model_failed"})
+    return {"code": 200, "data": {"query": request.query, "answer": result, "context": context}}
+
 
 @app.post("/api/upload")
 async def upload_document(file: UploadFile = File(...)):
     """上传文档并异步解析入库"""
+    from app.retrieve import get_vectorstore
     filename = safe_doc_name(file.filename or "")
     await asyncio.to_thread(os.makedirs, "data/docs", exist_ok=True)
     file_id = uuid.uuid4().hex[:8]
@@ -92,6 +85,7 @@ async def upload_document(file: UploadFile = File(...)):
     hasher = hashlib.md5()
     total = 0
     file_hash = ""
+    acquired = False
     try:
         async with aiofiles.open(tmp_path, "wb") as out_file:
             while True:
@@ -106,14 +100,17 @@ async def upload_document(file: UploadFile = File(...)):
         if total == 0:
             raise HTTPException(status_code=400, detail="文件是空的")
         file_hash = hasher.hexdigest()
-        if not r.set(f"upload:{file_hash}", 1, nx=True, ex=3600):
+        acquired = bool(r.set(f"upload:{file_hash}", 1, nx=True, ex=3600))
+        if not acquired:
             raise HTTPException(status_code=400, detail="该文件正在上传，请勿重复上传")
-        if vectorstore.get(where={"file_hash": file_hash}, include=[], limit=1)["ids"]:
+        if get_vectorstore().get(where={"file_hash": file_hash}, include=[], limit=1)["ids"]:
             raise HTTPException(status_code=400, detail="该文件已经存在于知识库中")
         os.replace(tmp_path, final_path)
         # 丢给 Celery 异步处理
         task = async_ingest_document.delay(final_path, file_hash)
     except Exception:
+        if acquired:
+            r.delete(f"upload:{file_hash}")
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
         if os.path.exists(final_path):
@@ -156,7 +153,10 @@ async def stream_agent_status(task_id: str):
     async def event_generator():
         last_meta = None
         idle_count = 0 # 记录空闲轮数
-        while True:
+        total_rounds = 0
+        max_rounds = 180
+        while total_rounds < max_rounds:
+            total_rounds += 1
             # 用 asyncio.to_thread 把同步阻塞的 Celery 查询放到后台线程
             # 这样即使有 1000 个并发，也不会卡死 FastAPI 的主线程
             task = await asyncio.to_thread(celery_app.AsyncResult, task_id)
@@ -170,6 +170,8 @@ async def stream_agent_status(task_id: str):
                     last_meta = info
                     idle_count = 0 # 有动静了，重置空闲计数
                     yield f"data: {json.dumps(info, ensure_ascii=False)}\n\n"
+                else:
+                    idle_count += 1
             elif state == 'SUCCESS':
                 result = await asyncio.to_thread(lambda: task.result)
                 yield f"data: {json.dumps(result, ensure_ascii=False)}\n\n"
@@ -183,6 +185,8 @@ async def stream_agent_status(task_id: str):
                 # 透传给前端
                 yield f"data: {json.dumps({'status': 'failed', 'error': error_msg}, ensure_ascii=False)}\n\n"
                 break
+            else:
+                idle_count += 1
 
             # 【新增】如果连续15秒没有新状态，发送一个空行（注释）保活
             if idle_count >= 15:
@@ -190,5 +194,7 @@ async def stream_agent_status(task_id: str):
                 idle_count = 0
 
             await asyncio.sleep(1) # 每秒轮询一次 Redis 状态
+        else:
+            yield f"data: {json.dumps({'status': 'timeout', 'error': '任务长时间无响应，已停止推送'}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")

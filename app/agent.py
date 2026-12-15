@@ -1,28 +1,24 @@
-import os
 import json
 import time
 import requests
 import urllib.parse
-from dotenv import load_dotenv
 from openai import OpenAI
 from app.celery_app import celery_app # 引入 Celery
 import redis
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 from pydantic import BaseModel, ValidationError
 from app.retrieve import get_relevant_context
-
-load_dotenv()
+from app.config import settings
 
 client = OpenAI(
-    api_key=os.getenv("OPENAI_API_KEY"),
-    base_url=os.getenv("OPENAI_BASE_URL")
+    api_key=settings.openai_api_key,
+    base_url=settings.openai_base_url
 )
 
-DEFAULT_MODEL = os.getenv("DEFAULT_MODEL", "deepseek-v4.1-flash-1017")
+DEFAULT_MODEL = settings.default_model
 
 # 连接 Redis 用于存储短期记忆（Local 用 localhost，Docker 用 redis）
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+r = redis.Redis.from_url(settings.redis_url, decode_responses=True)
 
 # 定义工具的入参模型
 class WeatherArgs(BaseModel):
@@ -148,7 +144,7 @@ def get_safe_history(messages: list) -> list:
 
     return ([system_prompt] if system_prompt else []) + safe_history
 
-@celery_app.task(bind=True)
+@celery_app.task(bind=True, soft_time_limit=75, time_limit=85)
 def async_run_agent(self, query: str, session_id: str = "default_user", model_name=DEFAULT_MODEL):
     # 故意制造一个错误用于测试
     # raise ValueError("测试：大模型接口连接超时了！")
@@ -212,9 +208,24 @@ def async_run_agent(self, query: str, session_id: str = "default_user", model_na
         if response_message.tool_calls:
             for tool_call in response_message.tool_calls:
                 function_name = tool_call.function.name
-                function_args = json.loads(tool_call.function.arguments)
-
                 self.update_state(state='PROGRESS', meta={'step': step + 1, 'status': f'正在调用工具: {function_name}'})
+                
+                try:
+                    function_args = json.loads(tool_call.function.arguments or "{}")
+                    if not isinstance(function_args, dict):
+                        raise ValueError("工具参数必须是JSON对象")
+                except (json.JSONDecodeError, ValueError, TypeError) as e:
+                    print(f"⚠️ 工具参数解析失败: {e}")
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "name": function_name,
+                        "content": "参数解析失败，请重新生成合法的JSON参数。"
+                    })
+                    called_tools.append(function_name)
+                    tool_outputs.append("参数解析失败")
+                    continue
+
                 print(f"🧠 模型决定调用工具: {function_name}, 参数: {function_args}")
 
                 # 执行工具

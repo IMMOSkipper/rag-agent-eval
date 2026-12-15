@@ -1,40 +1,30 @@
 import os
-import threading
 os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
-from langchain_huggingface import HuggingFaceEmbeddings
+import threading
 from langchain_chroma import Chroma
-from sentence_transformers import CrossEncoder
+from app.models import get_embeddings, get_reranker
+from app.config import settings
 
 DB_DIR = "chroma_db"
-THRESHOLD = 0.5
+THRESHOLD = settings.threshold
 
-# 全局加载模型，避免每次调用都重新加载
-embeddings = HuggingFaceEmbeddings(
-    model_name="BAAI/bge-small-zh-v1.5",
-    model_kwargs={"device": "cpu"},
-    encode_kwargs={"normalize_embeddings": True}
-)
-vectorstore = Chroma(
-    persist_directory=DB_DIR,
-    embedding_function=embeddings,
-    collection_metadata={"hnsw:space": "cosine"} # 【新增】强制使用余弦距离
-)
+_vectorstore = None
+_vectorstore_lock = threading.Lock()
 
-# 加载 Rerank 模型（首次运行会自动从 HF 镜像站下载约 1.1GB 的权重）
-_reranker = None
-_reranker_lock = threading.Lock()
-
-def get_reranker():
-    global _reranker
-    if _reranker is None: # 快路径，避免每次都加锁
-        with _reranker_lock:
-            if _reranker is None: # 慢路径，二次确认
-                print("正在加载 Rerank 模型（懒加载）...")
-                _reranker = CrossEncoder('BAAI/bge-reranker-base', max_length=512)
-    return _reranker
+def get_vectorstore():
+    global _vectorstore
+    if _vectorstore is None:
+        with _vectorstore_lock:
+            if _vectorstore is None:
+                _vectorstore = Chroma(
+                    persist_directory=DB_DIR,
+                    embedding_function=get_embeddings(),
+                    collection_metadata={"hnsw:space": "cosine"}
+                )
+    return _vectorstore
 
 
-def get_relevant_docs(query: str, top_k: int = 3, use_rerank: bool = True, source_file: str = None) -> str:
+def get_relevant_docs(query: str, top_k: int = 3, use_rerank: bool = True, source_file: str = None) -> list:
     """检索相关文档并拼接成上下文"""
     # 构建检索的 filter 条件
     search_kwargs = {"k": 5}
@@ -42,7 +32,8 @@ def get_relevant_docs(query: str, top_k: int = 3, use_rerank: bool = True, sourc
         search_kwargs["filter"] = {"source": source_file}
 
     # 【阶段一：向量粗排】先多召回一些（Top 5），保证召回率
-    docs_with_score = vectorstore.similarity_search_with_score(query, **search_kwargs)
+    db = get_vectorstore()
+    docs_with_score = db.similarity_search_with_score(query, **search_kwargs)
 
     valid_docs = []
     for doc, score in docs_with_score:
@@ -50,7 +41,7 @@ def get_relevant_docs(query: str, top_k: int = 3, use_rerank: bool = True, sourc
             valid_docs.append(doc)
 
     if not valid_docs:
-        return ""
+        return []
 
     # 【阶段二：Rerank精排】使用交叉编码器重新打分
     if use_rerank and len(valid_docs) > 1:

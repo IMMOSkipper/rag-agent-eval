@@ -12,24 +12,23 @@ import time
 import sys
 import json
 import numpy as np
-from dotenv import load_dotenv
 from datasets import Dataset
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-load_dotenv()
 
 from langchain_openai import ChatOpenAI
 from langchain_huggingface import HuggingFaceEmbeddings
 from ragas import evaluate
 from ragas.metrics import faithfulness, answer_relevancy, context_precision, context_recall
+from app.config import settings
 from app.generate import ask_rag
 from ragas.llms import LangchainLLMWrapper
 
 # 初始化裁判模型（设置 seed 保证相对稳定）
 judge_llm = ChatOpenAI(
-    model_name=os.getenv("DEFAULT_MODEL", "deepseek-v4.1-flash-1017"),
-    api_key=os.getenv("OPENAI_API_KEY"),
-    base_url=os.getenv("OPENAI_BASE_URL"),
+    model_name=settings.default_model,
+    api_key=settings.openai_api_key,
+    base_url=settings.openai_base_url,
     temperature=0
 )
 judge = LangchainLLMWrapper(judge_llm, bypass_n=True)
@@ -54,6 +53,10 @@ def run_eval(sample_times=3):
 
             start_t = time.time()
             ans, ctx, docs = ask_rag(q)
+            # 接口异常判断：如果大模型调用失败，记录为空，不进入Ragas评测
+            if "调用大模型失败" in ans:
+                print(f"⚠️ 跳过 {q} (API报错)")
+                continue
             is_refuse = "未检索到有效内容" in ctx or "无法回答" in ans or "抱歉" in ans
             latency = time.time() - start_t
 
@@ -74,15 +77,6 @@ def run_eval(sample_times=3):
                     # print(f"  → 本次检索到 {len(docs)} 个 chunk")
                 else:
                     print(f"❌️ [漏答] {q} | 耗时: {latency:.2f}s")
-            
-            # 接口异常判断：如果大模型调用失败，记录为空，不进入Ragas评测
-            if "调用大模型失败" in ans:
-                print(f"⚠️ 跳过 {q} (API报错)")
-                continue       
-
-    # if not valid_questions:
-    #     print("❌️ 测试集中没有有效数据，请检查API状态。")
-    #     return
 
     print("\n" + "="*40)
     print("🛡️ 拒答准确率（Refusal Accuracy）")
