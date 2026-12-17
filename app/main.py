@@ -154,7 +154,7 @@ async def stream_agent_status(task_id: str):
         last_meta = None
         idle_count = 0 # 记录空闲轮数
         total_rounds = 0
-        max_rounds = 180
+        max_rounds = settings.sse_max_rounds
         while total_rounds < max_rounds:
             total_rounds += 1
             # 用 asyncio.to_thread 把同步阻塞的 Celery 查询放到后台线程
@@ -193,7 +193,7 @@ async def stream_agent_status(task_id: str):
                 yield ": keep-alive\n\n"
                 idle_count = 0
 
-            await asyncio.sleep(1) # 每秒轮询一次 Redis 状态
+            await asyncio.sleep(settings.sse_poll_interval) # 每秒轮询一次 Redis 状态
         else:
             yield f"data: {json.dumps({'status': 'timeout', 'error': '任务长时间无响应，已停止推送'}, ensure_ascii=False)}\n\n"
 

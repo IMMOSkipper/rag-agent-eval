@@ -17,5 +17,7 @@ class Settings(BaseSettings):
     top_k: int = 5
     rerank_top_n: int = 3
     max_upload_bytes: int = 10 * 1024 * 1024
+    sse_max_rounds: int = 180
+    sse_poll_interval: float = 1.0
 
 settings = Settings()
