@@ -39,7 +39,7 @@
 
 ### 5. 自动化评测体系
 
-- 引入 **Ragas**，构建 8 道题的测试集（6 道可回答 + 2 道诱导性拒答）。
+- 引入 Ragas，使用 8 道自建题做冒烟（6 道可回答 + 2 道拒答），不作为质量指标。
 - 外层 **3 次重采样**计算均值与标准差，降低 LLM-as-a-Judge 的随机性。
 - 另建 Agent 专用评测，覆盖工具选择准确率、步数合规率、事实命中率与越界拒答率。
 
@@ -108,9 +108,16 @@ python eval/run_agent_eval.py
 
 - 当前 Agent 评测采用硬编码判定，后续计划引入 LangSmith 等工具做全链路 Trace。
 - 当前 Worker 并发受限，未来考虑将 Embedding 与 Rerank 剥离为独立的 Model Serving 服务。
-- 评测集计划扩充至 20–30 题，并引入主题相近的干扰文档，提升指标区分度。
+- 计划接入公开数据集 RGB（抽样 120 题，段落级 gold），并补充 BM25/RRF 与阈值扫描的消融对比；自建题集保留作冒烟回归。
 - Ragas 的 judge 目前与生成模型相同，存在自评偏好，计划切换为独立模型。
-- 待补充单元测试与 GitHub Actions 流水线。
+- CI（GitHub Actions）与容器内集成测试待补充。
+
+## 已知限制
+
+- 自建 8 题集只做冒烟回归，不作为质量指标；公开数据集（RGB）评测尚未接入。
+- 单机 CPU 部署，Celery 使用 `--pool=solo`，入库任务串行执行。
+- SSE 单连接最长 180 秒，可通过 `SSE_MAX_ROUNDS` 调整。
+- Ragas 的 judge 与生成模型相同，存在自评偏好，待切换独立模型。
 
 ## 目录结构
 
@@ -119,19 +126,34 @@ rag-agent-eval/
 ├── app/
 │   ├── __init__.py
 │   ├── main.py           # FastAPI 入口与路由
+│   ├── config.py         # pydantic-settings 配置入口
+│   ├── models.py         # Embedding / Reranker 单例
 │   ├── ingest.py         # 文档解析、切块、入库
 │   ├── retrieve.py       # 粗排 + 阈值 + 精排
 │   ├── generate.py       # Prompt 与答案生成
 │   ├── agent.py          # Function Calling 循环
 │   └── celery_app.py     # Celery 配置
+├── tests/
+│   ├── conftest.py
+│   ├── test_agent.py
+│   ├── test_api_chat.py
+│   ├── test_config.py
+│   ├── test_generate.py
+│   ├── test_retrieve.py
+│   ├── test_sse.py
+│   ├── test_tasks.py
+│   └── test_upload.py
 ├── data/docs/            # 原始文档与入库副本
 ├── eval/
 │   ├── questions.jsonl
 │   ├── ragas_report.json
 │   ├── run_eval.py
 │   └── run_agent_eval.py
+├── chroma_db/            # 向量库持久化目录（运行后生成）
 ├── docker-compose.yml
 ├── Dockerfile
 ├── requirements.txt
+├── requirements-dev.txt
+├── pytest.ini
 └── README.md
 ```
