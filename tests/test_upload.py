@@ -36,13 +36,11 @@ def test_upload_releases_lock_when_enqueue_fails(client, upload_env, fake_redis,
     assert fake_redis.store == {}
     assert os.listdir(upload_env / "data" / "docs") == []
 
-def test_upload_duplicate_returns_400_and_releases_lock(client, upload_env, fake_redis):
+def test_upload_duplicate_returns_400_and_releases_lock(client, upload_env, fake_redis, monkeypatch):
     content = _file()["file"][1]
     digest = hashlib.md5(content).hexdigest()
 
-    import app.retrieve
-
-    app.retrieve.get_vectorstore = lambda: FakeVectorStore({digest})
+    monkeypatch.setattr("app.retrieve.get_vectorstore", lambda: FakeVectorStore({digest}))
 
     resp = client.post("/api/upload", files=_file(content))
 
@@ -51,14 +49,19 @@ def test_upload_duplicate_returns_400_and_releases_lock(client, upload_env, fake
     assert fake_redis.store == {}
 
 def test_upload_sanitizes_path_traversal(client, upload_env):
-    resp = client.post("/api/upload", files={"file": ("../eval.md", b"data content", "test/markwodn")})
+    resp = client.post("/api/upload", files={"file": ("../eval.md", b"data content", "test/markdown")})
 
     assert resp.status_code == 200
     assert ".." not in resp.json()["filename"]
 
-def test_uplaod_rejects_bad_extension(client, upload_env):
-    resp = client.post("/api/upload", files={"file": ("a,exe", b"ZM", "application/octet-stream")})
+@pytest.mark.parametrize("filename", ["a.exe", "a.sh", "a"])
+def test_upload_rejects_bad_extension(client, upload_env, filename):
+    resp = client.post("/api/upload", files={"file": (filename, b"data", "application/octet-stream")})
     assert resp.status_code == 400
+
+def test_upload_accepts_txt(client, upload_env):
+    resp = client.post("/api/upload", files={"file": ("a.txt", b"hello world content", "text/plain")})
+    assert resp.status_code == 200
 
 def test_upload_rejects_oversize(client, upload_env, monkeypatch):
     monkeypatch.setattr("app.main.MAX_UPLOAD_BYTES", 1024)
