@@ -7,3 +7,5 @@ __pycache__/
 *.pyc
 logs/
 chroma_db/
+eval/data/rgb/
+eval/chroma/
