@@ -30,12 +30,16 @@
 ## 复现
 
 ```bash
+mkdir -p eval/data/rgb
+curl -L -o eval/data/rgb/zh_refine.json \
+  https://raw.githubusercontent.com/chen700564/RGB/master/data/zh_refine.json
+
 python3 eval/build_dataset.py
 python3 -m eval.index
 python3 -m eval.run_ablation --sweep --out eval/results/ablation.csv
 ```
 
-运行前需把 `zh_refine.json` 放到 `eval/data/rgb/`，下载地址见仓库根目录 README 的评测章节。
+`zh_refine.json` 约 3.8MB，是 JSONL 格式（每行一条记录），不是 JSON 数组。
 
 ## 已知问题
 
