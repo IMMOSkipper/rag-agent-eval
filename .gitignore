@@ -9,3 +9,4 @@ logs/
 chroma_db/
 eval/data/rgb/
 eval/chroma/
+eval/results/smoke.csv

@@ -97,11 +97,12 @@ curl -X POST http://127.0.0.1:8000/api/upload \
   -F "file=@你的文件.md"
 ```
 
-5. 执行评测：
+5. 执行评测（评测依赖不在主依赖中，需先安装 `requirements-dev.txt`）：
 
 ```bash
-python eval/run_eval.py
-python eval/run_agent_eval.py
+pip install -r requirements-dev.txt
+python3 eval/run_eval.py
+python3 eval/run_agent_eval.py
 ```
 
 ## 评测
@@ -118,6 +119,11 @@ python eval/run_agent_eval.py
 | B A + 距离阈值 0.5 | 0.74 | 0.833 | 0 | 0 |
 | C 向量 top20 + CrossEncoder 精排 top3 | **0.92** | **0.957** | 0 | 0 |
 | D C + BM25 混合召回（RRF） | 0.90 | 0.947 | 0 | 0 |
+
+> 口径说明：
+> - C、D 两组不启用距离阈值，只做候选截断与精排；
+> - Hit@3 接近饱和（每题 gold 平均 8.8 段，命中任意一段即算正确），故以 Hit@1 与 MRR@10 为主指标；
+> - 拒答两列为检索层口径——top-k 全部被阈值过滤即视为拒答，不代表生成层的拒答表现。
 
 三点结论：
 
@@ -143,13 +149,12 @@ python eval/run_agent_eval.py
 
 - 当前 Agent 评测采用硬编码判定，后续计划引入 LangSmith 等工具做全链路 Trace。
 - 当前 Worker 并发受限，未来考虑将 Embedding 与 Rerank 剥离为独立的 Model Serving 服务。
-- 计划接入公开数据集 RGB（抽样 120 题，段落级 gold），并补充 BM25/RRF 与阈值扫描的消融对比；自建题集保留作冒烟回归。
-- Ragas 的 judge 目前与生成模型相同，存在自评偏好，计划切换为独立模型。
+- 评测目前只覆盖检索层；生成侧质量（Faithfulness、答案正确性）与信息整合评估待补，`zh_int` 子集尚未使用。
 - CI（GitHub Actions）与容器内集成测试待补充。
 
 ## 已知限制
 
-- 自建 8 题集只做冒烟回归，不作为质量指标；公开数据集（RGB）评测尚未接入。
+- 自建 8 题集只做冒烟回归，不作为质量指标；公开集评测仅覆盖检索层，生成侧指标未接入。
 - 单机 CPU 部署，Celery 使用 `--pool=solo`，入库任务串行执行。
 - SSE 单连接最长 180 秒，可通过 `SSE_MAX_ROUNDS` 调整。
 - Ragas 的 judge 与生成模型相同，存在自评偏好，待切换独立模型。
@@ -183,7 +188,14 @@ rag-agent-eval/
 │   ├── questions.jsonl
 │   ├── ragas_report.json
 │   ├── run_eval.py
-│   └── run_agent_eval.py
+│   ├── run_agent_eval.py
+│   ├── build_dataset.py      # RGB 抽样与评测集构建
+│   ├── index.py              # 评测向量索引（eval/chroma）
+│   ├── retrieval.py          # 四组检索配置与 BM25/RRF
+│   ├── metrics.py            # Hit@k / MRR / coverage
+│   ├── run_ablation.py       # 消融与阈值扫描
+│   ├── data/                 # 抽样产物（原始 RGB 不入库）
+│   └── results/              # ablation.csv
 ├── chroma_db/            # 向量库持久化目录（运行后生成）
 ├── docker-compose.yml
 ├── Dockerfile
