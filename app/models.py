@@ -27,5 +27,5 @@ def get_reranker():
     if _reranker is None:
         with _reranker_lock:
             if _reranker is None:
-                _reranker = CrossEncoder("BAAI/bge-reranker-base", max_length=512)
+                _reranker = CrossEncoder("BAAI/bge-reranker-base", max_length=512, device="cpu")
     return _reranker
